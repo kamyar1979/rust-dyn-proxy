@@ -1,22 +1,40 @@
 # Dynamic Proxy for Rust
 
-`dynamic-proxy` provides an attribute macro for turning a trait into calls to a
-single interceptor object. It is useful when trait methods describe operations
-that are handled dynamically, such as RPC calls, command dispatch, SQL
-function calls, logging, profiling, or other proxy-style behavior.
+`dynamic-proxy` lets you describe remote or dynamic operations as normal Rust
+trait methods, then route every call through one interceptor.
 
-The macro keeps the trait as the public API, then generates an implementation
-for the interceptor type passed to `#[dynamic_proxy(...)]`.
+It is built for RPC-like applications: database functions, JSON-RPC methods,
+service calls, command dispatchers, or any system where the method name and
+arguments need to be inspected at runtime and sent somewhere else.
 
-## Example
+```rust
+#[dynamic_proxy(DbRpc)]
+pub trait AccountFunctions {
+    fn get_balance(self, account_id: String) -> i64;
+    fn transfer(self, from: String, to: String, amount: i64);
+}
+```
+
+The generated implementation keeps the trait as the typed public API. The
+interceptor receives an `InvocationInfo` containing the function name, argument
+names, boxed argument values, and expected return type.
+
+## Install
+
+```toml
+[dependencies]
+dynamic-proxy = "1.0"
+```
+
+## Basic Example
 
 ```rust
 use std::any::TypeId;
 use dynamic_proxy::{dynamic_proxy, DynamicProxy, InvocationInfo};
 
-pub struct Interceptor;
+pub struct CalculatorRpc;
 
-impl DynamicProxy for Interceptor {
+impl DynamicProxy for CalculatorRpc {
     fn call(&self, invocation: &mut InvocationInfo) {
         let a = invocation.get_arg_value::<i32>(0);
         let b = invocation.get_arg_value::<i32>(1);
@@ -28,27 +46,108 @@ impl DynamicProxy for Interceptor {
         let result = match invocation.func_name {
             "add" => a + b,
             "subtract" => a - b,
-            _ => 0,
+            _ => panic!("unknown function: {}", invocation.func_name),
         };
 
         invocation.set_return_value(result);
     }
 }
 
-#[dynamic_proxy(Interceptor)]
+#[dynamic_proxy(CalculatorRpc)]
 pub trait Calculator {
     fn add(self, a: i32, b: i32) -> i32;
     fn subtract(self, a: i32, b: i32) -> i32;
 }
 
-let proxy = Interceptor;
-assert_eq!(proxy.add(6, 7), 13);
-assert_eq!(proxy.subtract(8, 3), 5);
+let rpc = CalculatorRpc;
+assert_eq!(rpc.add(6, 7), 13);
+assert_eq!(rpc.subtract(8, 3), 5);
+```
+
+## RPC-Style Example
+
+The interceptor is where you translate the dynamic invocation into your actual
+protocol. For example, an interceptor for database functions might convert
+`InvocationInfo` into a SQL call:
+
+```rust
+use dynamic_proxy::{dynamic_proxy, DynamicProxy, InvocationInfo};
+
+pub struct DbRpc;
+
+impl DynamicProxy for DbRpc {
+    fn call(&self, invocation: &mut InvocationInfo) {
+        match invocation.func_name {
+            "get_balance" => {
+                let account_id = invocation.get_arg_value::<String>(0);
+
+                // Your real implementation could call:
+                // select get_balance(account_id := $1)
+                let balance = call_database_function(account_id);
+
+                invocation.set_return_value(balance);
+            }
+            "transfer" => {
+                let from = invocation.get_arg_value::<String>(0);
+                let to = invocation.get_arg_value::<String>(1);
+                let amount = invocation.get_arg_value::<i64>(2);
+
+                // Your real implementation could call:
+                // select transfer(from := $1, to := $2, amount := $3)
+                call_transfer_function(from, to, amount);
+            }
+            _ => panic!("unknown database function: {}", invocation.func_name),
+        }
+    }
+}
+
+#[dynamic_proxy(DbRpc)]
+pub trait AccountFunctions {
+    fn get_balance(self, account_id: String) -> i64;
+    fn transfer(self, from: String, to: String, amount: i64);
+}
+
+fn call_database_function(_account_id: &String) -> i64 {
+    100
+}
+
+fn call_transfer_function(_from: &String, _to: &String, _amount: &i64) {}
+```
+
+## Async Methods
+
+Async trait methods are routed through `AsyncDynamicProxy`:
+
+```rust
+use dynamic_proxy::{dynamic_proxy, AsyncDynamicProxy, InvocationInfo};
+
+pub struct AsyncRpc;
+
+impl AsyncDynamicProxy for AsyncRpc {
+    async fn call_async(&self, invocation: &mut InvocationInfo<'_>) {
+        let id = invocation.get_arg_value::<String>(0);
+        let user = fetch_user(id).await;
+        invocation.set_return_value(user);
+    }
+}
+
+#[dynamic_proxy(AsyncRpc)]
+pub trait UserService {
+    async fn get_user(self, id: String) -> User;
+}
+
+pub struct User {
+    pub id: String,
+}
+
+async fn fetch_user(id: &String) -> User {
+    User { id: id.clone() }
+}
 ```
 
 ## InvocationInfo
 
-Every proxied call is represented as an `InvocationInfo`:
+Every proxied method call is represented as:
 
 ```rust
 pub struct InvocationInfo<'a> {
@@ -60,82 +159,84 @@ pub struct InvocationInfo<'a> {
 }
 ```
 
-The interceptor reads argument values with `get_arg_value`, checks their
-runtime types with `get_arg_type`, and sets a result with `set_return_value`.
-For methods returning `()`, no return value is required.
-
-## Async Methods
-
-Async trait methods are forwarded through `AsyncDynamicProxy`:
+Useful helpers:
 
 ```rust
-use dynamic_proxy::{AsyncDynamicProxy, InvocationInfo};
-
-impl AsyncDynamicProxy for Interceptor {
-    async fn call_async(&self, invocation: &mut InvocationInfo<'_>) {
-        let a = invocation.get_arg_value::<i32>(0);
-        let b = invocation.get_arg_value::<i32>(1);
-        invocation.set_return_value(a + b);
-    }
-}
-
-#[dynamic_proxy(Interceptor)]
-pub trait AsyncCalculator {
-    async fn add_async(self, a: i32, b: i32) -> i32;
-}
+let value = invocation.get_arg_value::<String>(0);
+let ty = invocation.get_arg_type(0);
+invocation.set_return_value(result);
 ```
 
-## RPC-Oriented Contract
+For non-unit return values, the interceptor must set `return_value` to exactly
+the type expected by the trait method. If the value is missing or has the wrong
+type, the generated method will panic while unwrapping or downcasting it.
 
-This crate is designed around owned invocation payloads. Arguments and return
-values must be:
+For methods returning `()`, no return value is required.
+
+## Why `Any`?
+
+The crate does not know the concrete argument or return types ahead of time.
+`Box<dyn Any + Send + Sync>` is used as a local type-erased container so the
+interceptor can inspect and downcast values at runtime.
+
+For RPC, `Any` is not the wire format. Treat it as the boundary between the
+typed Rust API and your transport-specific encoder:
+
+- Downcast Rust values from `InvocationInfo`.
+- Convert them to SQL parameters, JSON values, binary frames, or another
+  protocol format.
+- Decode the remote response.
+- Put the typed result back with `set_return_value`.
+
+This keeps `dynamic-proxy` transport-agnostic.
+
+## Payload Contract
+
+Because this crate targets RPC-like calls, proxied arguments and return values
+must be owned values that can safely move through async or threaded execution:
 
 - `'static`
 - `Send`
 - `Sync`
 
-That matches RPC-style use cases where values need to be serialized, queued,
-sent across threads, or moved beyond the caller's stack frame.
+Use owned payloads:
 
-Use owned values instead of borrowed values:
+- `String` instead of `&str`
+- `Vec<T>` instead of `&[T]`
+- owned request/response structs instead of structs with borrowed fields
 
-- Use `String` instead of `&str`.
-- Use `Vec<T>` instead of `&[T]`.
-- Use owned request/response structs instead of structs containing borrowed
-  fields.
-
-Borrowed arguments and borrowed return values are intentionally rejected by the
-macro with a compile-time error.
+Borrowed arguments and borrowed return values are intentionally rejected at
+compile time.
 
 ## Supported Trait Shapes
 
-The macro supports:
+Supported:
 
-- Sync methods through `DynamicProxy`.
-- Async methods through `AsyncDynamicProxy`.
-- Unit-returning methods.
-- Non-`Clone` return values.
-- Trait generics, lifetimes, and where clauses.
-- Identifier arguments like `value: String`.
+- Sync methods through `DynamicProxy`
+- Async methods through `AsyncDynamicProxy`
+- Methods returning `()`
+- Non-`Clone` return values
+- Trait generics, lifetimes, and where clauses
+- Identifier arguments like `value: String`
 
-The macro rejects:
+Rejected:
 
-- Borrowed arguments and borrowed return values.
-- Destructured or non-identifier arguments.
-- Required associated constants.
-- Required associated types.
+- Borrowed arguments and borrowed return values
+- Destructured or non-identifier arguments
+- Required associated constants
+- Required associated types
 
 Associated items with defaults may remain on the trait, but the macro does not
 generate custom associated item implementations.
 
-## Generic Trait Example
+## Generic Traits
 
 ```rust
 use dynamic_proxy::{dynamic_proxy, DynamicProxy, InvocationInfo};
 
-pub struct GenericInterceptor;
+pub struct GenericRpc;
 
-impl DynamicProxy for GenericInterceptor {
+impl DynamicProxy for GenericRpc {
     fn call(&self, invocation: &mut InvocationInfo) {
         invocation.set_return_value(
             invocation.get_arg_value::<String>(0).clone()
@@ -143,18 +244,18 @@ impl DynamicProxy for GenericInterceptor {
     }
 }
 
-#[dynamic_proxy(GenericInterceptor)]
-pub trait Service<T: 'static + Send + Sync> {
-    fn identity(self, value: T) -> T;
+#[dynamic_proxy(GenericRpc)]
+pub trait Echo<T: 'static + Send + Sync> {
+    fn echo(self, value: T) -> T;
 }
 
-let proxy = GenericInterceptor;
-assert_eq!(proxy.identity(String::from("hello")), "hello");
+let rpc = GenericRpc;
+assert_eq!(rpc.echo(String::from("hello")), "hello");
 ```
 
-## Notes
+## Design Summary
 
-For non-unit return values, the interceptor must set `return_value` to the
-exact return type expected by the trait method. If the value is missing or has
-the wrong type, the generated method will panic while unwrapping/downcasting
-the result.
+`dynamic-proxy` captures a typed Rust method call and forwards it to an
+interceptor. For RPC-like systems, the interceptor is responsible for turning
+that invocation into a transport-specific request and turning the response back
+into the method's expected Rust return type.
