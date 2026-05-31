@@ -20,7 +20,7 @@ version = "1.0.0"
 
 [dependencies.dynamic-proxy-macros]
 path = "dynamic-proxy-macros"
-version="1.0.0"
+version = "1.0.0"
 
 [dependencies]
 tokio = { version = "1.12.0", features = ["full"] } # for our async runtime

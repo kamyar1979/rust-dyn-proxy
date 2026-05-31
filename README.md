@@ -23,7 +23,7 @@ names, boxed argument values, and expected return type.
 
 ```toml
 [dependencies]
-dynamic-proxy = "1.0"
+dynamic-proxy = "1.0.0"
 ```
 
 ## Basic Example
@@ -163,13 +163,25 @@ Useful helpers:
 
 ```rust
 let value = invocation.get_arg_value::<String>(0);
+let value = invocation.get_arg_value_by_name::<String>("account_id");
 let ty = invocation.get_arg_type(0);
 invocation.set_return_value(result);
 ```
 
+Checked variants are available when interceptors need to return their own
+errors instead of panicking:
+
+```rust
+let value = invocation.try_get_arg_value::<String>(0)?;
+let value = invocation.try_get_arg_value_by_name::<String>("account_id")?;
+let ty = invocation.try_get_arg_type(0)?;
+let result = invocation.try_take_return_value::<String>()?;
+```
+
 For non-unit return values, the interceptor must set `return_value` to exactly
 the type expected by the trait method. If the value is missing or has the wrong
-type, the generated method will panic while unwrapping or downcasting it.
+type, the generated method will panic with a message that includes the method
+name and expected return type.
 
 For methods returning `()`, no return value is required.
 
@@ -189,6 +201,43 @@ typed Rust API and your transport-specific encoder:
 - Put the typed result back with `set_return_value`.
 
 This keeps `dynamic-proxy` transport-agnostic.
+
+You can also model your encoder boundary explicitly with `RpcEncoder`:
+
+```rust
+use std::any::Any;
+use dynamic_proxy::RpcEncoder;
+
+pub struct JsonEncoder;
+
+impl RpcEncoder for JsonEncoder {
+    type EncodedValue = String;
+    type Error = String;
+
+    fn encode_arg(
+        &self,
+        name: &str,
+        value: &(dyn Any + Send + Sync),
+    ) -> Result<Self::EncodedValue, Self::Error> {
+        if let Some(value) = value.downcast_ref::<String>() {
+            return Ok(format!("\"{name}\":\"{value}\""));
+        }
+        Err(format!("unsupported argument `{name}`"))
+    }
+}
+```
+
+## Debugging Macro Expansion
+
+The macro can print lightweight debug information during compilation in debug
+builds. Set `DYNAMIC_PROXY_DEBUG=1` when running Cargo:
+
+```sh
+DYNAMIC_PROXY_DEBUG=1 cargo test
+```
+
+This writes to stderr only. It does not create log files or add runtime logging
+dependencies.
 
 ## Payload Contract
 

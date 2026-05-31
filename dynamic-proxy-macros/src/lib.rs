@@ -6,9 +6,23 @@ use core::default::Default;
 use std::ops::Deref;
 use syn::token::Brace;
 use syn::Visibility::Inherited;
-use syn::FnArg::Typed;
+use syn::FnArg::{Receiver, Typed};
 
 extern crate proc_macro;
+
+fn debug_log(message: impl AsRef<str>) {
+    #[cfg(debug_assertions)]
+    {
+        if std::env::var_os("DYNAMIC_PROXY_DEBUG").is_some() {
+            eprintln!("[dynamic_proxy] {}", message.as_ref());
+        }
+    }
+
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = message;
+    }
+}
 
 #[proc_macro_attribute]
 // _metadata is argument provided to macro call and _input is code to which attribute like macro attaches
@@ -20,6 +34,7 @@ pub fn dynamic_proxy(_metadata: TokenStream, _input: TokenStream) -> TokenStream
     let name = &input_trait.ident;
     let (impl_generics, ty_generics, where_clause) = input_trait.generics.split_for_impl();
     let imp = input_struct.first();
+    debug_log(format!("generating impl for trait `{name}`"));
 
     // let tr = input_trait.to_token_stream();
     let body = input_trait.items.iter().filter_map(|item| {
@@ -28,7 +43,12 @@ pub fn dynamic_proxy(_metadata: TokenStream, _input: TokenStream) -> TokenStream
                 let func = ti.to_owned();
                 let signature = func.sig;
                 let is_async = signature.asyncness.is_some();
+                let proxy_receiver = match signature.inputs.first() {
+                    Some(Receiver(receiver)) if receiver.reference.is_some() => quote!(self),
+                    _ => quote!(&self),
+                };
                 let func_name = signature.ident.to_string();
+                debug_log(format!("processing method `{}`", func_name));
                 let mut errors = Vec::new();
                 let args: Vec<_> = signature.inputs.iter().filter_map(|a| {
                     match a {
@@ -81,18 +101,18 @@ pub fn dynamic_proxy(_metadata: TokenStream, _input: TokenStream) -> TokenStream
                     match (is_async, returns_unit)
                     {
                         (true, true) => syn::parse_quote!(
-                    ::dynamic_proxy::AsyncDynamicProxy::call_async(&self, &mut invocation_info).await;
+                    ::dynamic_proxy::AsyncDynamicProxy::call_async(#proxy_receiver, &mut invocation_info).await;
                         ),
                         (true, false) => syn::parse_quote!(
-                    ::dynamic_proxy::AsyncDynamicProxy::call_async(&self, &mut invocation_info).await;
-                    return *invocation_info.return_value.unwrap().downcast::<#return_type>().unwrap();
+                    ::dynamic_proxy::AsyncDynamicProxy::call_async(#proxy_receiver, &mut invocation_info).await;
+                    return invocation_info.try_take_return_value::<#return_type>().unwrap_or_else(|err| panic!("{}", err));
                         ),
                         (false, true) => syn::parse_quote!(
-                    ::dynamic_proxy::DynamicProxy::call(&self, &mut invocation_info);
+                    ::dynamic_proxy::DynamicProxy::call(#proxy_receiver, &mut invocation_info);
                         ),
                         (false, false) => syn::parse_quote!(
-                    ::dynamic_proxy::DynamicProxy::call(&self, &mut invocation_info);
-                    return *invocation_info.return_value.unwrap().downcast::<#return_type>().unwrap();
+                    ::dynamic_proxy::DynamicProxy::call(#proxy_receiver, &mut invocation_info);
+                    return invocation_info.try_take_return_value::<#return_type>().unwrap_or_else(|err| panic!("{}", err));
                         )
                     };
                 
