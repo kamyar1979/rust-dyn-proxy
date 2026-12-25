@@ -1,0 +1,17 @@
+error: dynamic_proxy does not support borrowed arguments; use owned 'static + Send + Sync arguments
+  --> tests/ui/nested_borrow.rs:11:26
+   |
+11 |     fn arg(&self, value: Option<&str>);
+   |                          ^^^^^^^^^^^^
+
+error: dynamic_proxy does not support borrowed arguments; use owned 'static + Send + Sync arguments
+  --> tests/ui/nested_borrow.rs:12:26
+   |
+12 |     fn cow(&self, value: std::borrow::Cow<'_, str>);
+   |                          ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: dynamic_proxy does not support borrowed return values; use owned 'static + Send + Sync return values
+  --> tests/ui/nested_borrow.rs:13:22
+   |
+13 |     fn ret(&self) -> Vec<&str>;
+   |                      ^^^^^^^^^

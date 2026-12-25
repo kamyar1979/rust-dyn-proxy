@@ -6,7 +6,7 @@ license = "Apache-2.0"
 publish = true
 repository = "https://github.com/kamyar1979/rust-dyn-proxy"
 name = "dynamic-proxy-macros"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
 
 [lib]
@@ -15,4 +15,4 @@ proc-macro = true
 
 [dependencies]
 quote = "1.0.45"
-syn = {version= "2.0.60",features=["full","fold"]}
+syn = {version= "2.0.60",features=["full","visit"]}
