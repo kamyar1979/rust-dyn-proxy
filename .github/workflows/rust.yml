@@ -22,3 +22,66 @@ jobs:
       run: cargo build --verbose
     - name: Run tests
       run: cargo test --verbose
+
+  publish:
+
+    # Only for version tags, after the tests pass
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Check that all crate versions match the tag
+      run: |
+        for manifest in dynamic-proxy-types/Cargo.toml dynamic-proxy-macros/Cargo.toml Cargo.toml; do
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$manifest" | head -n 1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error file=$manifest::version $version does not match tag $GITHUB_REF_NAME"
+            exit 1
+          fi
+        done
+    - name: Publish to crates.io
+      env:
+        CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      run: |
+        # The main crate depends on the other two, so it goes last.
+        # Published versions are skipped, so a partly failed run can be restarted.
+        for crate in dynamic-proxy-types dynamic-proxy-macros dynamic-proxy; do
+          manifest="$crate/Cargo.toml"
+          if [ "$crate" = dynamic-proxy ]; then manifest=Cargo.toml; fi
+          index=$(curl -sSf --retry 3 "https://index.crates.io/dy/na/$crate")
+          if grep -qF "\"vers\":\"${GITHUB_REF_NAME#v}\"" <<< "$index"; then
+            echo "$crate ${GITHUB_REF_NAME#v} is already published, skipping"
+          else
+            cargo publish --manifest-path "$manifest"
+          fi
+        done
+
+  release:
+
+    # Only after all crates are on crates.io
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Create GitHub release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+          echo "Release $GITHUB_REF_NAME already exists, skipping"
+          exit 0
+        fi
+        # The checkout can drop the tag message, so fetch the tag again.
+        git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+        # The tag message goes first, followed by the notes GitHub generates.
+        git for-each-ref --format='%(contents:body)' "refs/tags/$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+        gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+          --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
