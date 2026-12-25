@@ -1,0 +1,5 @@
+error: dynamic_proxy only supports methods with a `self` receiver
+  --> tests/ui/static_method.rs:11:8
+   |
+11 |     fn make(value: i32) -> i32;
+   |        ^^^^

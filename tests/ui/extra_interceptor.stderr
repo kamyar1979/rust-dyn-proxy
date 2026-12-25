@@ -1,0 +1,5 @@
+error: dynamic_proxy expects exactly one interceptor type, e.g. `#[dynamic_proxy(MyInterceptor)]`
+  --> tests/ui/extra_interceptor.rs:11:30
+   |
+11 | #[dynamic_proxy(Interceptor, Other)]
+   |                              ^^^^^

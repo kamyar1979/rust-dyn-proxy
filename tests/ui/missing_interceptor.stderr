@@ -1,0 +1,7 @@
+error: unexpected end of input, dynamic_proxy expects exactly one interceptor type, e.g. `#[dynamic_proxy(MyInterceptor)]`
+ --> tests/ui/missing_interceptor.rs:9:1
+  |
+9 | #[dynamic_proxy]
+  | ^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `dynamic_proxy` (in Nightly builds, run with -Z macro-backtrace for more info)

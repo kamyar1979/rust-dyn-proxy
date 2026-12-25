@@ -7,11 +7,11 @@ It is built for RPC-like applications: database functions, JSON-RPC methods,
 service calls, command dispatchers, or any system where the method name and
 arguments need to be inspected at runtime and sent somewhere else.
 
-```rust
+```rust,ignore
 #[dynamic_proxy(DbRpc)]
 pub trait AccountFunctions {
-    fn get_balance(self, account_id: String) -> i64;
-    fn transfer(self, from: String, to: String, amount: i64);
+    fn get_balance(&self, account_id: String) -> i64;
+    fn transfer(&self, from: String, to: String, amount: i64);
 }
 ```
 
@@ -23,7 +23,7 @@ names, boxed argument values, and expected return type.
 
 ```toml
 [dependencies]
-dynamic-proxy = "1.0.0"
+dynamic-proxy = "2.0.0"
 ```
 
 ## Basic Example
@@ -55,8 +55,8 @@ impl DynamicProxy for CalculatorRpc {
 
 #[dynamic_proxy(CalculatorRpc)]
 pub trait Calculator {
-    fn add(self, a: i32, b: i32) -> i32;
-    fn subtract(self, a: i32, b: i32) -> i32;
+    fn add(&self, a: i32, b: i32) -> i32;
+    fn subtract(&self, a: i32, b: i32) -> i32;
 }
 
 let rpc = CalculatorRpc;
@@ -103,8 +103,8 @@ impl DynamicProxy for DbRpc {
 
 #[dynamic_proxy(DbRpc)]
 pub trait AccountFunctions {
-    fn get_balance(self, account_id: String) -> i64;
-    fn transfer(self, from: String, to: String, amount: i64);
+    fn get_balance(&self, account_id: String) -> i64;
+    fn transfer(&self, from: String, to: String, amount: i64);
 }
 
 fn call_database_function(_account_id: &String) -> i64 {
@@ -133,7 +133,7 @@ impl AsyncDynamicProxy for AsyncRpc {
 
 #[dynamic_proxy(AsyncRpc)]
 pub trait UserService {
-    async fn get_user(self, id: String) -> User;
+    async fn get_user(&self, id: String) -> User;
 }
 
 pub struct User {
@@ -149,7 +149,7 @@ async fn fetch_user(id: &String) -> User {
 
 Every proxied method call is represented as:
 
-```rust
+```rust,ignore
 pub struct InvocationInfo<'a> {
     pub func_name: &'a str,
     pub arg_names: &'a [&'a str],
@@ -161,7 +161,7 @@ pub struct InvocationInfo<'a> {
 
 Useful helpers:
 
-```rust
+```rust,ignore
 let value = invocation.get_arg_value::<String>(0);
 let value = invocation.get_arg_value_by_name::<String>("account_id");
 let ty = invocation.get_arg_type(0);
@@ -171,7 +171,7 @@ invocation.set_return_value(result);
 Checked variants are available when interceptors need to return their own
 errors instead of panicking:
 
-```rust
+```rust,ignore
 let value = invocation.try_get_arg_value::<String>(0)?;
 let value = invocation.try_get_arg_value_by_name::<String>("account_id")?;
 let ty = invocation.try_get_arg_type(0)?;
@@ -255,7 +255,7 @@ Use owned payloads:
 - owned request/response structs instead of structs with borrowed fields
 
 Borrowed arguments and borrowed return values are intentionally rejected at
-compile time.
+compile time, unless they are `'static` (for example `&'static str`).
 
 ## Supported Trait Shapes
 
@@ -265,12 +265,20 @@ Supported:
 - Async methods through `AsyncDynamicProxy`
 - Methods returning `()`
 - Non-`Clone` return values
+- `self`, `&self`, `&mut self` and smart pointer receivers like `Box<Self>` or
+  `Arc<Self>`
+- Methods with a default body: they keep it, and are not sent to the interceptor
+- Generic interceptors like `#[dynamic_proxy(Rpc<String>)]`
+- `unsafe` traits: the macro generates the `unsafe impl`, so you must make sure
+  the interceptor upholds the contract of the trait
 - Trait generics, lifetimes, and where clauses
-- Identifier arguments like `value: String`
+- Identifier arguments like `value: String`. Raw identifiers are reported without
+  the prefix: `r#type` becomes `type`
 
 Rejected:
 
-- Borrowed arguments and borrowed return values
+- Borrowed arguments and borrowed return values, except `'static` ones
+- Methods without a `self` receiver
 - Destructured or non-identifier arguments
 - Required associated constants
 - Required associated types
@@ -295,7 +303,7 @@ impl DynamicProxy for GenericRpc {
 
 #[dynamic_proxy(GenericRpc)]
 pub trait Echo<T: 'static + Send + Sync> {
-    fn echo(self, value: T) -> T;
+    fn echo(&self, value: T) -> T;
 }
 
 let rpc = GenericRpc;
